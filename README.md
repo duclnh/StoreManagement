@@ -86,7 +86,7 @@ bun run lint
 bun run build
 ```
 
-GitHub Actions chạy khi có push hoặc pull request. Workflow so sánh đường dẫn thay đổi để chỉ kiểm thử hoặc build phần bị ảnh hưởng: Identity, Organization, gateway, Messaging hoặc web client. Thay đổi trong BuildingBlocks sẽ chạy kiểm tra các service phụ thuộc; thay đổi cấu hình .NET hoặc solution sẽ chạy các job backend.
+GitHub Actions chạy khi có push hoặc pull request. Workflow so sánh đường dẫn thay đổi để chỉ kiểm thử hoặc build phần bị ảnh hưởng: Identity, Organization, gateway, Messaging hoặc web client. Thay đổi trong BuildingBlocks sẽ chạy kiểm tra các service phụ thuộc; thay đổi cấu hình .NET hoặc solution sẽ chạy các job backend. Có thể chạy thủ công toàn bộ workflow bằng **Run workflow** trong tab Actions của GitHub.
 
 ## Quy chuẩn backend
 
