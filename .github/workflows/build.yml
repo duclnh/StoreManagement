@@ -1,0 +1,122 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      identity: ${{ steps.filter.outputs.identity }}
+      organization: ${{ steps.filter.outputs.organization }}
+      gateway: ${{ steps.filter.outputs.gateway }}
+      shared: ${{ steps.filter.outputs.shared }}
+      messaging: ${{ steps.filter.outputs.messaging }}
+      dotnet_global: ${{ steps.filter.outputs.dotnet_global }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            identity:
+              - 'src/Services/Identity/**'
+            organization:
+              - 'src/Services/Organization/**'
+            gateway:
+              - 'src/Services/ApiYarnGateway/**'
+            shared:
+              - 'src/BuildingBlocks/BuildingBlocks.AspNetCore/**'
+              - 'src/BuildingBlocks/BuildingBlocks.Contracts/**'
+            messaging:
+              - 'src/BuildingBlocks/Messaging/**'
+            dotnet_global:
+              - 'global.json'
+              - 'NuGet.Config'
+              - 'nuget.config'
+              - 'Directory.Build.*'
+              - 'Directory.Packages.*'
+              - 'src/Directory.Build.*'
+              - 'src/Directory.Packages.*'
+              - 'src/StoreManagement.slnx'
+            frontend:
+              - 'src/Clients/store-management/**'
+
+  identity:
+    needs: changes
+    if: needs.changes.outputs.identity == 'true' || needs.changes.outputs.shared == 'true' || needs.changes.outputs.dotnet_global == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Test Identity
+        run: dotnet test src/Services/Identity/Identity.Test/Identity.Test.csproj --configuration Release
+
+  organization:
+    needs: changes
+    if: needs.changes.outputs.organization == 'true' || needs.changes.outputs.shared == 'true' || needs.changes.outputs.dotnet_global == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Test Organization
+        run: dotnet test src/Services/Organization/Organization.Test/Organization.Test.csproj --configuration Release
+
+  gateway:
+    needs: changes
+    if: needs.changes.outputs.gateway == 'true' || needs.changes.outputs.dotnet_global == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Build API Yarn Gateway
+        run: dotnet build src/Services/ApiYarnGateway/ApiYarnGateway.csproj --configuration Release
+
+  messaging:
+    needs: changes
+    if: needs.changes.outputs.messaging == 'true' || needs.changes.outputs.dotnet_global == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Build Messaging
+        run: dotnet build src/BuildingBlocks/Messaging/Messaging.csproj --configuration Release
+
+  frontend:
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src/Clients/store-management
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Lint
+        run: bun run lint
+      - name: Build frontend
+        run: bun run build
