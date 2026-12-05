@@ -2,6 +2,8 @@ name: Build and publish
 
 on:
   push:
+    branches: ['**']
+    tags: ['**']
   pull_request:
   workflow_dispatch:
 
@@ -31,7 +33,7 @@ jobs:
         with:
           fetch-depth: 0
       - uses: dorny/paths-filter@v3
-        if: github.event_name != 'workflow_dispatch'
+        if: github.event_name != 'workflow_dispatch' && github.ref_type != 'tag'
         id: filter
         with:
           filters: |
@@ -64,7 +66,7 @@ jobs:
       - name: Select Docker images
         id: images
         env:
-          BUILD_ALL: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.dotnet_global == 'true' }}
+          BUILD_ALL: ${{ github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || steps.filter.outputs.dotnet_global == 'true' }}
           SHARED_CHANGED: ${{ steps.filter.outputs.shared }}
           IDENTITY_CHANGED: ${{ steps.filter.outputs.identity }}
           ORGANIZATION_CHANGED: ${{ steps.filter.outputs.organization }}
@@ -86,7 +88,7 @@ jobs:
 
   identity:
     needs: changes
-    if: always() && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.identity == 'true' || needs.changes.outputs.shared == 'true' || needs.changes.outputs.dotnet_global == 'true')
+    if: always() && (github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || needs.changes.outputs.identity == 'true' || needs.changes.outputs.shared == 'true' || needs.changes.outputs.dotnet_global == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -98,7 +100,7 @@ jobs:
 
   organization:
     needs: changes
-    if: always() && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.organization == 'true' || needs.changes.outputs.shared == 'true' || needs.changes.outputs.dotnet_global == 'true')
+    if: always() && (github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || needs.changes.outputs.organization == 'true' || needs.changes.outputs.shared == 'true' || needs.changes.outputs.dotnet_global == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -110,7 +112,7 @@ jobs:
 
   gateway:
     needs: changes
-    if: always() && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.gateway == 'true' || needs.changes.outputs.dotnet_global == 'true')
+    if: always() && (github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || needs.changes.outputs.gateway == 'true' || needs.changes.outputs.dotnet_global == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -122,7 +124,7 @@ jobs:
 
   messaging:
     needs: changes
-    if: always() && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.messaging == 'true' || needs.changes.outputs.dotnet_global == 'true')
+    if: always() && (github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || needs.changes.outputs.messaging == 'true' || needs.changes.outputs.dotnet_global == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -134,7 +136,7 @@ jobs:
 
   frontend:
     needs: changes
-    if: always() && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.frontend == 'true')
+    if: always() && (github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || needs.changes.outputs.frontend == 'true')
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -165,7 +167,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.docker_matrix) }}
     env:
-      PUBLISH_IMAGE: ${{ github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+      PUBLISH_IMAGE: ${{ github.event_name != 'pull_request' && (github.ref_type == 'tag' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) }}
     steps:
       - uses: actions/checkout@v4
       - name: Validate Docker Hub credentials
@@ -188,9 +190,9 @@ jobs:
           images: ${{ secrets.DOCKERHUB_USERNAME || github.repository_owner }}/${{ matrix.image }}
           flavor: latest=false
           tags: |
-            type=sha,format=long
+            type=ref,event=tag
             type=ref,event=pr
-            type=raw,value=latest,enable=${{ env.PUBLISH_IMAGE == 'true' }}
+            type=raw,value=latest,enable=${{ github.ref_type == 'branch' }}
       - name: Log in to Docker Hub
         if: env.PUBLISH_IMAGE == 'true'
         uses: docker/login-action@v4
