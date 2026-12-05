@@ -50,6 +50,15 @@ services:
       dockerfile: src/Services/Identity/Identity.Api/Dockerfile
     environment:
       ASPNETCORE_ENVIRONMENT: Development
+      Kestrel__Endpoints__Http__Url: http://+:8080
+      Kestrel__Endpoints__Http__Protocols: Http1
+      Kestrel__Endpoints__Grpc__Url: http://+:8081
+      Kestrel__Endpoints__Grpc__Protocols: Http2
+      Services__Organization__GrpcUrl: http://organization-api:8081
+      ServiceAuthentication__Key: ${SERVICE_AUTHENTICATION_KEY:?Set a shared service key of at least 32 characters}
+      JwtOptions__Issuer: http://localhost:5168
+      JwtOptions__Audience: http://localhost:5168
+      JwtOptions__SecretKey: ${JWT_SECRET_KEY:?Set a shared JWT signing key of at least 32 characters}
       ConnectionStrings__DefaultConnectString: ${IDENTITY_DB_CONNECTION:-Server=mssql,1433;Database=IdentityDatabase;User Id=sa;Password=P@ssw0rd;Encrypt=False;TrustServerCertificate=True}
       ConnectionStrings__Redis: redis:6379
       MassTransitOptions__Host: rabbitmq
@@ -61,6 +70,7 @@ services:
       - mongodb
     expose:
       - "8080"
+      - "8081"
     restart: unless-stopped
 
   organization-api:
@@ -69,11 +79,21 @@ services:
       dockerfile: src/Services/Organization/Organization.Api/Dockerfile
     environment:
       ASPNETCORE_ENVIRONMENT: Development
-      ConnectionStrings__DefaultConnectString: ${ORGANIZATION_DB_CONNECTION:-Server=mssql,1433;Database=OrganizationDatabase;User Id=sa;Password=P@ssw0rd;Encrypt=False;TrustServerCertificate=True}
+      Kestrel__Endpoints__Http__Url: http://+:8080
+      Kestrel__Endpoints__Http__Protocols: Http1
+      Kestrel__Endpoints__Grpc__Url: http://+:8081
+      Kestrel__Endpoints__Grpc__Protocols: Http2
+      Services__Identity__GrpcUrl: http://identity-api:8081
+      ServiceAuthentication__Key: ${SERVICE_AUTHENTICATION_KEY:?Set a shared service key of at least 32 characters}
+      JwtOptions__Issuer: http://localhost:5168
+      JwtOptions__Audience: http://localhost:5168
+      JwtOptions__SecretKey: ${JWT_SECRET_KEY:?Set a shared JWT signing key of at least 32 characters}
+      ConnectionStrings__Organization: ${ORGANIZATION_DB_CONNECTION:-Server=mssql,1433;Database=OrganizationDatabase;User Id=sa;Password=P@ssw0rd;Encrypt=False;TrustServerCertificate=True}
     depends_on:
       - mssql
     expose:
       - "8080"
+      - "8081"
     restart: unless-stopped
 
   api-yarn-gateway:

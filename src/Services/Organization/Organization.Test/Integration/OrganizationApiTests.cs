@@ -1,3 +1,10 @@
+using Microsoft.AspNetCore.Builder;
+using BuildingBlocks.AspNetCore.Grpc;
+using Grpc.Core;
+using Grpc.Net.Client;
+using StoreManagement.Grpc.Identity.V1;
+using StoreManagement.Grpc.Organization.V1;
+using Organization.Infrastructure.Identity;
 using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Net.Http.Headers;
@@ -66,6 +73,18 @@ namespace Organization.Test.Integration
             Assert.Equal(HttpStatusCode.OK, (await client.DeleteAsync($"/api/v1/organizations/{organization.Id}/members/{userId}")).StatusCode);
             var branchMembers = await client.GetFromJsonAsync<Contract.Shared.Page<Contract.Services.V1.Members.Response.Detail>>($"/api/v1/branches/{branch.Id}/members");
             Assert.Empty(branchMembers!.Items);
+            using var channel = GrpcChannel.ForAddress("http://localhost", new GrpcChannelOptions { HttpClient = client });
+            var directory = new OrganizationDirectory.OrganizationDirectoryClient(channel);
+            var headers = new Metadata { { "x-service-key", ApiFactory.Secret } };
+            // Directory calls use service credentials, not the administrator's bearer token.
+            client.DefaultRequestHeaders.Authorization = null;
+            var tenants = await directory.ListTenantsAsync(new ListTenantsRequest(), headers);
+            Assert.Equal(tenant.Id.ToString(), Assert.Single(tenants.Tenants).Id);
+            var snapshot = await directory.GetTenantSnapshotAsync(new GetTenantSnapshotRequest { TenantId = tenant.Id.ToString() }, headers);
+            Assert.Equal(tenant.Id.ToString(), snapshot.Tenant.Id);
+            Assert.Equal(organization.Id.ToString(), Assert.Single(snapshot.Organizations).Id);
+            Assert.Equal(branch.Id.ToString(), Assert.Single(snapshot.Branches).Id);
+            Assert.NotNull(snapshot.Tenant.CreatedAt);
         }
 
         [Fact]
@@ -139,9 +158,21 @@ namespace Organization.Test.Integration
         {
             await using var factory = new ApiFactory();
             var client = factory.CreateClient();
-            Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/internal/v1/tenants")).StatusCode);
-            client.DefaultRequestHeaders.Add("X-Service-Key", ApiFactory.Secret);
-            Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/internal/v1/tenants")).StatusCode);
+            using var channel = GrpcChannel.ForAddress("http://localhost", new GrpcChannelOptions { HttpClient = client });
+            var directory = new OrganizationDirectory.OrganizationDirectoryClient(channel);
+            var denied = await Assert.ThrowsAsync<RpcException>(() => directory.ListTenantsAsync(new ListTenantsRequest()).ResponseAsync);
+            Assert.Equal(StatusCode.Unauthenticated, denied.StatusCode);
+            var wrongKey = new Metadata { { "x-service-key", "incorrect-service-key" } };
+            var wrongCredential = await Assert.ThrowsAsync<RpcException>(() => directory.ListTenantsAsync(new ListTenantsRequest(), wrongKey).ResponseAsync);
+            Assert.Equal(StatusCode.Unauthenticated, wrongCredential.StatusCode);
+            var headers = new Metadata { { "x-service-key", ApiFactory.Secret } };
+            Assert.Empty((await directory.ListTenantsAsync(new ListTenantsRequest(), headers)).Tenants);
+            var invalid = await Assert.ThrowsAsync<RpcException>(() => directory.GetTenantSnapshotAsync(
+                new GetTenantSnapshotRequest { TenantId = "invalid" }, headers).ResponseAsync);
+            Assert.Equal(StatusCode.InvalidArgument, invalid.StatusCode);
+            var missing = await Assert.ThrowsAsync<RpcException>(() => directory.GetTenantSnapshotAsync(
+                new GetTenantSnapshotRequest { TenantId = Guid.NewGuid().ToString() }, headers).ResponseAsync);
+            Assert.Equal(StatusCode.NotFound, missing.StatusCode);
         }
 
         private static string Token(string role, Guid tenantId, string issuer = "identity-tests")
@@ -162,6 +193,7 @@ namespace Organization.Test.Integration
             public const string Secret = "organization-tests-signing-key-with-at-least-32-characters";
             private readonly SqliteConnection _connection = new("Data Source=:memory:");
             public bool IdentityAcceptsSession { get; set; } = true;
+            private TestServer? _identityServer;
 
             protected override void ConfigureWebHost(IWebHostBuilder builder)
             {
@@ -171,7 +203,7 @@ namespace Organization.Test.Integration
                 foreach (var setting in new Dictionary<string, string?>
                 {
                     ["ConnectionStrings:Organization"] = "Server=(localdb)\\MSSQLLocalDB;Database=Unused;Trusted_Connection=True;",
-                    ["Services:Identity:BaseUrl"] = "https://identity.test/",
+                    ["Services:Identity:GrpcUrl"] = "https://identity.test/",
                     ["ServiceAuthentication:Key"] = Secret,
                     ["JwtOptions:SecretKey"] = Secret,
                     ["JwtOptions:Issuer"] = "identity-tests",
@@ -185,7 +217,20 @@ namespace Organization.Test.Integration
                     services.RemoveAll<DbContextOptions<ApplicationDbContext>>();
                     services.RemoveAll<ApplicationDbContext>();
                     services.AddDbContext<ApplicationDbContext>(options => options.UseSqlite(_connection));
-                    services.AddSingleton<IHttpClientFactory>(new TestClientFactory(() => IdentityAcceptsSession));
+                    _identityServer = new TestServer(new WebHostBuilder()
+                        .ConfigureServices(identityServices =>
+                        {
+                            identityServices.AddRouting();
+                            identityServices.AddGrpc();
+                            identityServices.AddSingleton(new FakeIdentityDirectory(() => IdentityAcceptsSession));
+                        })
+                        .Configure(app =>
+                        {
+                            app.UseRouting();
+                            app.UseEndpoints(endpoints => endpoints.MapGrpcService<FakeIdentityDirectory>());
+                        }));
+                    services.AddGrpcClient<StoreManagement.Grpc.Identity.V1.IdentityDirectory.IdentityDirectoryClient>()
+                        .ConfigurePrimaryHttpMessageHandler(() => _identityServer.CreateHandler());
                     using var provider = services.BuildServiceProvider();
                     using var scope = provider.CreateScope();
                     scope.ServiceProvider.GetRequiredService<ApplicationDbContext>().Database.EnsureCreated();
@@ -195,33 +240,35 @@ namespace Organization.Test.Integration
             public override async ValueTask DisposeAsync()
             {
                 await base.DisposeAsync();
+                _identityServer?.Dispose();
                 await _connection.DisposeAsync();
             }
         }
 
-        private sealed class TestClientFactory : IHttpClientFactory
+        public sealed class FakeIdentityDirectory : StoreManagement.Grpc.Identity.V1.IdentityDirectory.IdentityDirectoryBase
         {
             private readonly Func<bool> _accepts;
 
-            public TestClientFactory(Func<bool> accepts)
+            public FakeIdentityDirectory(Func<bool> accepts)
             {
                 _accepts = accepts;
             }
 
-            public HttpClient CreateClient(string name) => new(new TestIdentityHandler(_accepts)) { BaseAddress = new Uri("https://identity.test/") };
-        }
-
-        private sealed class TestIdentityHandler : HttpMessageHandler
-        {
-            private readonly Func<bool> _accepts;
-
-            public TestIdentityHandler(Func<bool> accepts)
+            public override Task<ValidateSessionReply> ValidateSession(ValidateSessionRequest request, ServerCallContext context)
             {
-                _accepts = accepts;
+                Assert.Equal(ApiFactory.Secret, context.RequestHeaders.GetValue("x-service-key"));
+                Assert.StartsWith("Bearer ", context.RequestHeaders.GetValue("authorization"));
+                Assert.True(context.Deadline <= DateTime.UtcNow.AddSeconds(6));
+                return Task.FromResult(new ValidateSessionReply { IsValid = _accepts() });
             }
 
-            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-                Task.FromResult(new HttpResponseMessage(_accepts() ? HttpStatusCode.OK : HttpStatusCode.Unauthorized));
+            public override Task<UserBelongsToTenantReply> UserBelongsToTenant(UserBelongsToTenantRequest request, ServerCallContext context)
+            {
+                Assert.Equal(ApiFactory.Secret, context.RequestHeaders.GetValue("x-service-key"));
+                Assert.True(Guid.TryParse(request.UserId, out _));
+                Assert.True(Guid.TryParse(request.TenantId, out _));
+                return Task.FromResult(new UserBelongsToTenantReply { Exists = true });
+            }
         }
     }
 }

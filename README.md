@@ -33,7 +33,7 @@ docker-compose.yml               # Cấu hình chạy các service và hạ tầ
 
 ## Chạy backend
 
-Từ thư mục gốc, khởi động SQL Server, Redis, RabbitMQ, MongoDB, các API và gateway:
+Đặt `SERVICE_AUTHENTICATION_KEY` và `JWT_SECRET_KEY` trong file `.env` ở thư mục gốc (mỗi giá trị ít nhất 32 ký tự). Sau đó khởi động SQL Server, Redis, RabbitMQ, MongoDB, các API và gateway:
 
 ```bash
 docker compose up --build
@@ -47,7 +47,7 @@ dotnet run --project src/Services/Organization/Organization.Api/Organization.Api
 dotnet run --project src/Services/ApiYarnGateway/ApiYarnGateway.csproj
 ```
 
-Khi chạy API bên ngoài Compose, cần cấu hình các dịch vụ phụ thuộc và connection string tương ứng. Compose cung cấp giá trị phát triển mặc định; có thể ghi đè `IDENTITY_DB_CONNECTION` và `ORGANIZATION_DB_CONNECTION` trong file `.env` ở thư mục gốc. Cần áp dụng migration cho cơ sở dữ liệu trước khi gọi các endpoint cần lưu trữ dữ liệu.
+Identity và Organization giao tiếp nội bộ bằng gRPC với service key; REST cho web/gateway giữ nguyên. Local dùng cổng gRPC 5169 (Identity) và 5103 (Organization). Khi chạy API bên ngoài Compose, cần cấu hình service key, JWT dùng chung, các dịch vụ phụ thuộc và connection string tương ứng; xem [cấu hình giao tiếp module](docs/organization-ownership-cutover.md). Compose cung cấp giá trị phát triển mặc định; có thể ghi đè `IDENTITY_DB_CONNECTION` và `ORGANIZATION_DB_CONNECTION` trong file `.env` ở thư mục gốc. Cần áp dụng migration cho cơ sở dữ liệu trước khi gọi các endpoint cần lưu trữ dữ liệu.
 
 ## Chạy web client
 
@@ -87,6 +87,27 @@ bun run build
 ```
 
 GitHub Actions chạy khi có push hoặc pull request. Workflow so sánh đường dẫn thay đổi để chỉ kiểm thử hoặc build phần bị ảnh hưởng: Identity, Organization, gateway, Messaging hoặc web client. Thay đổi trong BuildingBlocks sẽ chạy kiểm tra các service phụ thuộc; thay đổi cấu hình .NET hoặc solution sẽ chạy các job backend. Có thể chạy thủ công toàn bộ workflow bằng **Run workflow** trong tab Actions của GitHub.
+
+## Docker images trên GitHub Actions
+
+Workflow build và publish image backend lên Docker Hub sau khi các kiểm tra backend được chọn đã đạt. Chỉ build các service bị ảnh hưởng; thay đổi contract gRPC hoặc BuildingBlocks sẽ chọn lại Identity và Organization. Thay đổi workflow/.dockerignore hoặc chạy thủ công sẽ chọn cả ba image.
+
+Thêm hai repository secrets trong **Settings → Secrets and variables → Actions**:
+
+| Secret | Giá trị |
+| --- | --- |
+| `DOCKERHUB_USERNAME` | Tài khoản Docker Hub sở hữu các image repositories |
+| `DOCKERHUB_TOKEN` | Docker Hub access token có quyền push vào các repositories đó |
+
+Các image được đặt tên:
+
+- `<DOCKERHUB_USERNAME>/store-management-identity`
+- `<DOCKERHUB_USERNAME>/store-management-organization`
+- `<DOCKERHUB_USERNAME>/store-management-gateway`
+
+Push vào nhánh mặc định (hiện tại là `main`) hoặc **Run workflow** trên nhánh đó sẽ build và push các tag `sha-<full-commit-sha>` và `latest`. Pull request và các nhánh khác chỉ build, không đăng nhập Docker Hub và không push. Image hiện build cho `linux/amd64`.
+
+Token Docker Hub chỉ được truyền cho bước đăng nhập registry. JWT secret, service key gRPC và connection strings được cấp khi chạy container; không truyền vào build arguments hoặc đóng gói trong image. Workflow này publish ba backend image; frontend hiện tiếp tục lint/build, chưa publish image. Hướng dẫn action chính thức: [Docker GitHub Actions](https://docs.docker.com/build/ci/github-actions/).
 
 ## Quy chuẩn backend
 

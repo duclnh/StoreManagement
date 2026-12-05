@@ -1,0 +1,18 @@
+syntax = "proto3";
+
+package storemanagement.identity.v1;
+option csharp_namespace = "StoreManagement.Grpc.Identity.V1";
+
+service IdentityDirectory {
+  rpc UserBelongsToTenant (UserBelongsToTenantRequest) returns (UserBelongsToTenantReply);
+  // Requires the original bearer token as well as the service credential.
+  rpc ValidateSession (ValidateSessionRequest) returns (ValidateSessionReply);
+}
+
+message UserBelongsToTenantRequest {
+  string user_id = 1;
+  string tenant_id = 2;
+}
+message UserBelongsToTenantReply { bool exists = 1; }
+message ValidateSessionRequest {}
+message ValidateSessionReply { bool is_valid = 1; }

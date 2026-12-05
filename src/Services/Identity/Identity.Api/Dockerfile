@@ -6,6 +6,6 @@ RUN dotnet publish src/Services/Identity/Identity.Api/Identity.Api.csproj -c Rel
 FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS runtime
 WORKDIR /app
 ENV ASPNETCORE_URLS=http://+:8080
-EXPOSE 8080
+EXPOSE 8080 8081
 COPY --from=build /app/publish .
 ENTRYPOINT ["dotnet", "Identity.Api.dll"]

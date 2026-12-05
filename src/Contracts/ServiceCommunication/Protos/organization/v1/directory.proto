@@ -1,0 +1,39 @@
+syntax = "proto3";
+
+package storemanagement.organization.v1;
+option csharp_namespace = "StoreManagement.Grpc.Organization.V1";
+
+import "google/protobuf/timestamp.proto";
+
+service OrganizationDirectory {
+  rpc ListTenants (ListTenantsRequest) returns (ListTenantsReply);
+  rpc GetTenantSnapshot (GetTenantSnapshotRequest) returns (TenantSnapshotReply);
+}
+
+message ListTenantsRequest {}
+message ListTenantsReply { repeated TenantScope tenants = 1; }
+message GetTenantSnapshotRequest { string tenant_id = 1; }
+message TenantSnapshotReply {
+  TenantScope tenant = 1;
+  repeated OrganizationScope organizations = 2;
+  repeated BranchScope branches = 3;
+}
+message TenantScope {
+  string id = 1;
+  string code = 2;
+  string name = 3;
+  bool status = 4;
+  google.protobuf.Timestamp created_at = 5;
+}
+message OrganizationScope {
+  string id = 1;
+  string tenant_id = 2;
+  string name = 3;
+  bool status = 4;
+}
+message BranchScope {
+  string id = 1;
+  string organization_id = 2;
+  string name = 3;
+  bool status = 4;
+}

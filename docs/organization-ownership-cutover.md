@@ -1,17 +1,28 @@
 # Organization ownership và triển khai
 
-Organization sở hữu Tenant, Organization, Branch, Warehouse, PointOfSale và OrganizationMember. Identity tiếp tục sở hữu User, Role, credential, login session và role assignments. TenantId vẫn nằm trong User/Role/JWT. Không có FK hoặc join từ database Organization sang database Identity. ManagerUserId/UserId được kiểm tra qua authenticated Identity directory API.
+Organization sở hữu Tenant, Organization, Branch, Warehouse, PointOfSale và OrganizationMember. Identity tiếp tục sở hữu User, Role, credential, login session và role assignments. TenantId vẫn nằm trong User/Role/JWT. Không có FK hoặc join từ database Organization sang database Identity. ManagerUserId/UserId được kiểm tra qua authenticated Identity directory gRPC.
 
 ## Cấu hình
 
 | Service | Biến môi trường cần thiết |
 | --- | --- |
-| Organization | `ConnectionStrings__Organization`, `Services__Identity__BaseUrl`, `ServiceAuthentication__Key`, `JwtOptions__Issuer`, `JwtOptions__Audience`, `JwtOptions__SecretKey` |
-| Identity | Connection string hiện tại, `Services__Organization__BaseUrl`, cùng `ServiceAuthentication__Key`, JWT options hiện tại |
+| Organization | `ConnectionStrings__Organization`, `Services__Identity__GrpcUrl`, `ServiceAuthentication__Key`, `JwtOptions__Issuer`, `JwtOptions__Audience`, `JwtOptions__SecretKey` |
+| Identity | Connection string hiện tại, `Services__Organization__GrpcUrl`, cùng `ServiceAuthentication__Key`, JWT options hiện tại |
 
-Không commit secret. ServiceAuthentication key tối thiểu 32 ký tự, chỉ dùng cho directory endpoints nội bộ, phải truyền qua HTTPS ngoài loopback và giới hạn ingress nội bộ. Đây là credential giữa services; user authentication vẫn hoàn toàn do JWT/session của Identity. Không có login/token issuer mới trong Organization.
+Không commit secret. ServiceAuthentication key dùng cho các RPC nội bộ và phải giống nhau ở hai service (32–4096 ký tự ASCII in được). HTTP chỉ được phép ở loopback hoặc Development; production ngoài loopback phải dùng HTTPS và giới hạn ingress nội bộ. User authentication vẫn do JWT/session của Identity; Organization không phát token.
 
-Organization dùng JWT validation parameters chung ở BuildingBlocks.AspNetCore và gọi Identity `/api/v1/auths/me` để kiểm tra revocation. Identity xác thực session, sau đó gọi Organization internal directory để refresh scope. Directory không gọi ngược authentication của service kia nên không tạo vòng lặp HTTP.
+Organization gọi RPC Identity `ValidateSession` với bearer token gốc để kiểm tra revocation. RPC này đi qua JWT middleware hiện có của Identity, bao gồm account/session/tenant checks. Identity gọi RPC Organization directory để refresh scope. Directory chỉ xác thực service key, không gọi ngược authentication của service kia nên không tạo vòng lặp.
+
+Contract Protobuf có version nằm ở `src/Contracts/ServiceCommunication/Protos`. API chứa gRPC service mỏng gọi MediatR; Infrastructure chứa typed client adapter. Application/Domain không phụ thuộc gRPC. RPC gọi ra có deadline tối đa 5 giây và truyền CancellationToken. Organization trả NotFound khi tenant không tồn tại; Identity trả Exists=false cho user không thuộc tenant. Lỗi transport không được coi như dữ liệu rỗng hay user hợp lệ. Các REST directory routes `/internal/v1/...` đã được thay thế; REST API cho web/gateway giữ nguyên.
+
+| Host local (Development) | REST HTTP/1 | gRPC HTTP/2 |
+| --- | --- | --- |
+| Identity | 5168 | 5169 |
+| Organization | 5102 | 5103 |
+
+Các endpoint Kestrel local nằm trong appsettings.Development.json. Cung cấp `ServiceAuthentication__Key` giống nhau cho cả hai process; Organization cần JWT issuer/audience/secret khớp Identity và `ConnectionStrings__Organization`. Không bỏ qua xác minh certificate cho HTTPS.
+
+Docker Compose dùng REST 8080 và gRPC 8081 bên trong từng container; gRPC không publish ra host và không đi qua gateway. Đặt `SERVICE_AUTHENTICATION_KEY` và `JWT_SECRET_KEY` trong file .env trước khi chạy Compose. Compose dùng HTTP/2 không TLS trong mạng development; production phải cấu hình HTTPS/certificate ở listener Kestrel và URL client tương ứng. Không dùng Development để bỏ TLS ở production. Deploy cả hai service cùng phiên bản vì transport nội bộ đã thay đổi.
 
 ## Ownership và read models
 
@@ -65,4 +76,6 @@ dotnet test src/Services/Identity/Identity.Test/Identity.Test.csproj -p:NuGetAud
 dotnet build src/StoreManagement.slnx -p:NuGetAudit=false
 ```
 
-Organization tests chạy SQLite relational và ASP.NET TestServer với JWT thật, mock HTTP Identity dependency. Chúng không thay thế kiểm thử SQL Server về locking, unique indexes dưới concurrency, application locks và import dữ liệu thực. SQL scripts/migrations được generate/review mà không kết nối database production.
+Organization tests chạy SQLite relational và ASP.NET TestServer với JWT thật, gRPC Identity dependency trong TestServer. Chúng không thay thế kiểm thử SQL Server về locking, unique indexes dưới concurrency, application locks và import dữ liệu thực. SQL scripts/migrations được generate/review mà không kết nối database production.
+
+Identity gRPC tests kiểm tra service credential, tenant mismatch, JWT/session revocation và adapter xử lý NotFound/outage/snapshot sai scope/cancellation. Organization API tests gọi typed gRPC client qua TestServer, bao gồm forward bearer token, service key và deadline. TestServer không thay thế smoke test TLS/HTTP2 qua container hoặc môi trường triển khai thật.

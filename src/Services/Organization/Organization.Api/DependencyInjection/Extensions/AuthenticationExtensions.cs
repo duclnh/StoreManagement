@@ -1,4 +1,4 @@
-using System.Net.Http.Headers;
+using Organization.Application.Abstractions;
 using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
@@ -52,13 +52,10 @@ namespace Organization.Api.DependencyInjection.Extensions
                         }
 
                         // Identity remains the authority for account/session revocation.
-                        var client = context.HttpContext.RequestServices.GetRequiredService<IHttpClientFactory>().CreateClient("IdentitySession");
-                        using var request = new HttpRequestMessage(HttpMethod.Get, "api/v1/auths/me");
-                        request.Headers.Authorization = AuthenticationHeaderValue.Parse(context.Request.Headers.Authorization.ToString());
+                        var validator = context.HttpContext.RequestServices.GetRequiredService<IIdentitySessionValidator>();
                         try
                         {
-                            using var response = await client.SendAsync(request, cancellationToken);
-                            if (!response.IsSuccessStatusCode)
+                            if (!await validator.ValidateAsync(context.Request.Headers.Authorization.ToString(), cancellationToken))
                             {
                                 context.Fail("Identity rejected the session.");
                             }

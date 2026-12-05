@@ -1,4 +1,4 @@
-name: Build
+name: Build and publish
 
 on:
   push:
@@ -15,7 +15,6 @@ concurrency:
 
 jobs:
   changes:
-    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     outputs:
       identity: ${{ steps.filter.outputs.identity }}
@@ -25,11 +24,14 @@ jobs:
       messaging: ${{ steps.filter.outputs.messaging }}
       dotnet_global: ${{ steps.filter.outputs.dotnet_global }}
       frontend: ${{ steps.filter.outputs.frontend }}
+      docker_matrix: ${{ steps.images.outputs.matrix }}
+      has_images: ${{ steps.images.outputs.has_images }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - uses: dorny/paths-filter@v3
+        if: github.event_name != 'workflow_dispatch'
         id: filter
         with:
           filters: |
@@ -42,9 +44,12 @@ jobs:
             shared:
               - 'src/BuildingBlocks/BuildingBlocks.AspNetCore/**'
               - 'src/BuildingBlocks/BuildingBlocks.Contracts/**'
+              - 'src/Contracts/ServiceCommunication/**'
             messaging:
               - 'src/BuildingBlocks/Messaging/**'
             dotnet_global:
+              - '.github/workflows/build.yml'
+              - '.dockerignore'
               - 'global.json'
               - 'NuGet.Config'
               - 'nuget.config'
@@ -55,6 +60,29 @@ jobs:
               - 'src/StoreManagement.slnx'
             frontend:
               - 'src/Clients/store-management/**'
+
+      - name: Select Docker images
+        id: images
+        env:
+          BUILD_ALL: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.dotnet_global == 'true' }}
+          SHARED_CHANGED: ${{ steps.filter.outputs.shared }}
+          IDENTITY_CHANGED: ${{ steps.filter.outputs.identity }}
+          ORGANIZATION_CHANGED: ${{ steps.filter.outputs.organization }}
+          GATEWAY_CHANGED: ${{ steps.filter.outputs.gateway }}
+        shell: bash
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const all = process.env.BUILD_ALL === 'true';
+          const shared = process.env.SHARED_CHANGED === 'true';
+          const include = [
+            { name: 'identity', image: 'store-management-identity', dockerfile: 'src/Services/Identity/Identity.Api/Dockerfile', selected: all || shared || process.env.IDENTITY_CHANGED === 'true' },
+            { name: 'organization', image: 'store-management-organization', dockerfile: 'src/Services/Organization/Organization.Api/Dockerfile', selected: all || shared || process.env.ORGANIZATION_CHANGED === 'true' },
+            { name: 'gateway', image: 'store-management-gateway', dockerfile: 'src/Services/ApiYarnGateway/Dockerfile', selected: all || process.env.GATEWAY_CHANGED === 'true' },
+          ].filter(item => item.selected).map(({ selected, ...image }) => image);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, 'matrix=' + JSON.stringify({ include }) + '\n');
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, 'has_images=' + (include.length > 0) + '\n');
+          NODE
 
   identity:
     needs: changes
@@ -122,3 +150,61 @@ jobs:
         run: bun run lint
       - name: Build frontend
         run: bun run build
+
+  docker:
+    name: Docker / ${{ matrix.name }}
+    needs: [changes, identity, organization, gateway]
+    if: >-
+      always() && !cancelled() &&
+      needs.changes.result == 'success' &&
+      needs.changes.outputs.has_images == 'true' &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled')
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changes.outputs.docker_matrix) }}
+    env:
+      PUBLISH_IMAGE: ${{ github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Docker Hub credentials
+        if: env.PUBLISH_IMAGE == 'true'
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        shell: bash
+        run: |
+          if [[ -z "$DOCKERHUB_USERNAME" || -z "$DOCKERHUB_TOKEN" ]]; then
+            echo "::error::Set DOCKERHUB_USERNAME and DOCKERHUB_TOKEN in repository Actions secrets."
+            exit 1
+          fi
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ secrets.DOCKERHUB_USERNAME || github.repository_owner }}/${{ matrix.image }}
+          flavor: latest=false
+          tags: |
+            type=sha,format=long
+            type=ref,event=pr
+            type=raw,value=latest,enable=${{ env.PUBLISH_IMAGE == 'true' }}
+      - name: Log in to Docker Hub
+        if: env.PUBLISH_IMAGE == 'true'
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Build and push image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          push: ${{ env.PUBLISH_IMAGE == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}

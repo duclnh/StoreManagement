@@ -1,47 +1,97 @@
-using System.Net;
-using System.Net.Http.Json;
+using Grpc.Core;
 using Identity.Domain.Abstractions;
-using Snapshot = global::Organization.Contract.Services.V1.Directory.Response.Snapshot;
+using StoreManagement.Grpc.Organization.V1;
 
 namespace Identity.Infrastructure.Organization
 {
     public sealed class OrganizationScopeDirectory : IOrganizationScopeDirectory
     {
-        private readonly HttpClient _client;
+        private readonly OrganizationDirectory.OrganizationDirectoryClient _client;
 
-        public OrganizationScopeDirectory(HttpClient client)
+        public OrganizationScopeDirectory(OrganizationDirectory.OrganizationDirectoryClient client)
         {
             _client = client;
         }
 
         public async Task<IReadOnlyList<TenantScopeSnapshot>> GetTenantsAsync(CancellationToken cancellationToken)
         {
-            var tenants = await _client.GetFromJsonAsync<List<global::Organization.Contract.Services.V1.Directory.Response.TenantScope>>(
-                "internal/v1/tenants", cancellationToken) ?? throw new HttpRequestException("Organization returned no tenant directory.");
-            return tenants.Select(x => new TenantScopeSnapshot(x.Id, x.Code, x.Name, x.Status, x.CreatedAt)).ToArray();
+            try
+            {
+                var reply = await _client.ListTenantsAsync(new ListTenantsRequest(), cancellationToken: cancellationToken);
+                return reply.Tenants.Select(Map).ToArray();
+            }
+            catch (RpcException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(cancellationToken);
+            }
+            catch (Exception exception) when (exception is RpcException or FormatException or ArgumentException or InvalidOperationException)
+            {
+                throw new HttpRequestException("Organization tenant directory is unavailable or invalid.", exception);
+            }
         }
 
         public async Task<OrganizationScopeSnapshotSet?> GetAsync(Guid tenantId, CancellationToken cancellationToken)
         {
-            using var response = await _client.GetAsync($"internal/v1/tenants/{tenantId}/snapshot", cancellationToken);
-            if (response.StatusCode == HttpStatusCode.NotFound)
+            try
+            {
+                var reply = await _client.GetTenantSnapshotAsync(new GetTenantSnapshotRequest
+                {
+                    TenantId = tenantId.ToString()
+                }, cancellationToken: cancellationToken);
+                if (reply.Tenant is null)
+                {
+                    throw new InvalidOperationException("The tenant snapshot is missing.");
+                }
+
+                var tenant = Map(reply.Tenant);
+                var organizations = reply.Organizations.Select(item => new OrganizationScopeSnapshot(
+                    ParseId(item.Id), ParseId(item.TenantId), item.Name, item.Status)).ToArray();
+                var branches = reply.Branches.Select(item => new BranchScopeSnapshot(
+                    ParseId(item.Id), ParseId(item.OrganizationId), item.Name, item.Status)).ToArray();
+                var organizationIds = organizations.Select(item => item.Id).ToHashSet();
+                if (tenant.Id != tenantId || organizations.Any(item => item.TenantId != tenantId)
+                    || organizationIds.Count != organizations.Length
+                    || branches.Select(item => item.Id).Distinct().Count() != branches.Length
+                    || branches.Any(item => !organizationIds.Contains(item.OrganizationId)))
+                {
+                    throw new InvalidOperationException("The scope boundary is invalid.");
+                }
+
+                return new OrganizationScopeSnapshotSet(tenant, organizations, branches);
+            }
+            catch (RpcException exception) when (exception.StatusCode == StatusCode.NotFound)
             {
                 return null;
             }
-
-            response.EnsureSuccessStatusCode();
-            var snapshot = await response.Content.ReadFromJsonAsync<Snapshot>(cancellationToken: cancellationToken)
-                ?? throw new HttpRequestException("Organization returned an empty directory response.");
-            if (snapshot.Tenant.Id != tenantId || snapshot.Organizations.Any(x => x.TenantId != tenantId)
-                || snapshot.Branches.Any(x => !snapshot.Organizations.Any(organization => organization.Id == x.OrganizationId)))
+            catch (RpcException) when (cancellationToken.IsCancellationRequested)
             {
-                throw new HttpRequestException("Organization returned an invalid scope boundary.");
+                throw new OperationCanceledException(cancellationToken);
+            }
+            catch (Exception exception) when (exception is RpcException or FormatException or ArgumentException or InvalidOperationException)
+            {
+                throw new HttpRequestException("Organization scope directory is unavailable or invalid.", exception);
+            }
+        }
+
+        private static TenantScopeSnapshot Map(TenantScope tenant)
+        {
+            if (tenant.CreatedAt is null)
+            {
+                throw new InvalidOperationException("The tenant creation timestamp is missing.");
             }
 
-            return new OrganizationScopeSnapshotSet(
-                new TenantScopeSnapshot(snapshot.Tenant.Id, snapshot.Tenant.Code, snapshot.Tenant.Name, snapshot.Tenant.Status, snapshot.Tenant.CreatedAt),
-                snapshot.Organizations.Select(x => new OrganizationScopeSnapshot(x.Id, x.TenantId, x.Name, x.Status)).ToArray(),
-                snapshot.Branches.Select(x => new BranchScopeSnapshot(x.Id, x.OrganizationId, x.Name, x.Status)).ToArray());
+            return new TenantScopeSnapshot(ParseId(tenant.Id), tenant.Code, tenant.Name,
+                tenant.Status, tenant.CreatedAt.ToDateTimeOffset());
+        }
+
+        private static Guid ParseId(string value)
+        {
+            if (!Guid.TryParse(value, out var id) || id == Guid.Empty)
+            {
+                throw new FormatException("The directory identifier is invalid.");
+            }
+
+            return id;
         }
     }
 }

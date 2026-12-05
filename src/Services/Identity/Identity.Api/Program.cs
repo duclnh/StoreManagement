@@ -1,4 +1,6 @@
-﻿using Carter;
+using Carter;
+using BuildingBlocks.AspNetCore.Grpc;
+using Identity.Api.Grpc;
 using Identity.Api.DependencyInjection.Extensions;
 using Identity.Api.Middleware;
 using Identity.Application.DependencyInjection.Extensions;
@@ -30,6 +32,7 @@ builder.Logging
 builder.Host.UseSerilog();
 
 builder.Services.AddCarter();
+builder.Services.AddInternalGrpcServer();
 
 
 //=> define api controller in Presentation
@@ -50,7 +53,7 @@ builder.Services
         options.SubstituteApiVersionInUrl = true;
     });
 
-builder.Services.AddOrganizationDirectory(builder.Configuration);
+builder.Services.AddOrganizationDirectory(builder.Configuration, builder.Environment);
 builder.Services.AddJwtAuthenticationApplication(builder.Configuration);
 var dataProtection = builder.Services.AddDataProtection();
 var protectionApplicationName = builder.Configuration["DataProtection:ApplicationName"];
@@ -100,6 +103,7 @@ await app.SeedIdentityPermissionCatalogAsync();
 app.UseMiddleware<ExceptionHandlingMiddleware>();
 app.UseForwardedHeaders();
 app.MapCarter();
+app.MapGrpcService<IdentityDirectoryGrpcService>();
 
 // Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment() || app.Environment.IsStaging())
@@ -107,7 +111,8 @@ if (app.Environment.IsDevelopment() || app.Environment.IsStaging())
     app.UseSwaggerApi();
 }
 
-app.UseHttpsRedirection();
+app.UseWhen(context => context.Request.ContentType?.StartsWith("application/grpc", StringComparison.OrdinalIgnoreCase) != true,
+    branch => branch.UseHttpsRedirection());
 
 app.UseAuthentication();
 app.UseMiddleware<FailedSecurityAuditMiddleware>();

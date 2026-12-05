@@ -1,28 +1,37 @@
-using System.Net;
-using System.Net.Http.Json;
+using Grpc.Core;
 using Organization.Application.Abstractions;
+using StoreManagement.Grpc.Identity.V1;
+using IdentityGrpc = StoreManagement.Grpc.Identity.V1.IdentityDirectory;
 
 namespace Organization.Infrastructure.Identity
 {
     public sealed class IdentityDirectory : IIdentityDirectory
     {
-        private readonly HttpClient _client;
+        private readonly IdentityGrpc.IdentityDirectoryClient _client;
 
-        public IdentityDirectory(HttpClient client)
+        public IdentityDirectory(IdentityGrpc.IdentityDirectoryClient client)
         {
             _client = client;
         }
 
         public async Task<bool> UserExistsAsync(Guid userId, Guid tenantId, CancellationToken cancellationToken)
         {
-            using var response = await _client.GetAsync($"internal/v1/users/{userId}/tenants/{tenantId}", cancellationToken);
-            if (response.StatusCode == HttpStatusCode.NotFound)
+            try
             {
-                return false;
+                var reply = await _client.UserBelongsToTenantAsync(new UserBelongsToTenantRequest
+                {
+                    UserId = userId.ToString(), TenantId = tenantId.ToString()
+                }, cancellationToken: cancellationToken);
+                return reply.Exists;
             }
-
-            response.EnsureSuccessStatusCode();
-            return true;
+            catch (RpcException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(cancellationToken);
+            }
+            catch (RpcException exception)
+            {
+                throw new HttpRequestException("Identity user directory is unavailable.", exception);
+            }
         }
     }
 }
